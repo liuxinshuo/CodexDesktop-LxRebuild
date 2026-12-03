@@ -1,5 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const vm = require("node:vm");
 const { patchSidebarPagination, fillRecentCatalog } = require("./patch-sidebar-pagination");
 
@@ -83,6 +87,28 @@ async function verifyPagination(inputFixture, withArchive) {
 
 test("projects and recents open at five, increase by five, and reset independently", () => verifyPagination(fixture));
 test("paginate the separate recents fragment without loading it in archive mode", () => verifyPagination(archivedFixture, true));
+
+test("Windows CLI patches both embedded and separate webview assets", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-patch-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const scripts = path.join(root, "scripts");
+  fs.mkdirSync(scripts);
+  for (const name of ["patch-util.js", "patch-sidebar-pagination.js"]) {
+    fs.copyFileSync(path.join(__dirname, name), path.join(scripts, name));
+  }
+  const run = () => execFileSync(process.execPath, [path.join(scripts, "patch-sidebar-pagination.js"), "win"], {
+    env: { ...process.env, NODE_PATH: path.join(__dirname, "..", "node_modules") },
+  });
+
+  for (const layout of ["_asar", "_webview"]) {
+    const assets = path.join(root, "src", "win", layout, "webview", "assets", "async");
+    fs.mkdirSync(assets, { recursive: true });
+    const bundle = path.join(assets, "sidebar.js");
+    fs.writeFileSync(bundle, archivedFixture, "utf8");
+    run();
+    assert.match(fs.readFileSync(bundle, "utf8"), /lx-sidebar-pagination-v1/);
+  }
+});
 
 test("recents publish deferred results and advance across filtered pages", async () => {
   const rows = Array.from({ length: 17 }, (_, index) => index < 2 || index >= 12);

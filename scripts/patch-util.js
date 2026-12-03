@@ -8,13 +8,21 @@ const path = require("path");
 const SRC_DIR = path.join(__dirname, "..", "src");
 const PROJECT_ROOT = path.join(__dirname, "..");
 
+function webviewAssetsDir(platform) {
+  const platformDir = path.join(SRC_DIR, platform);
+  // Windows 新版单独存放 webview.asar，旧版与 macOS 仍从 app.asar 读取。
+  const split = path.join(platformDir, "_webview", "webview", "assets");
+  if (platform === "win" && fs.existsSync(split)) return split;
+  return path.join(platformDir, "_asar", "webview", "assets");
+}
+
 /**
  * Locate bundles matching a filename pattern across platform directories.
  *
  * @param {object} opts
  * @param {"build"|"assets"} opts.dir - Subdirectory type:
  *   "build"  -> src/{plat}/.vite/build/
- *   "assets" -> src/{plat}/webview/assets/
+ *   "assets" -> webviewAssetsDir(platform)
  * @param {RegExp} opts.pattern - Filename regex (e.g. /^index-.*\.js$/)
  * @param {string} [opts.platform] - Restrict to a single platform
  * @param {boolean} [opts.all=false] - Return every matching chunk instead of one bundle
@@ -23,7 +31,7 @@ const PROJECT_ROOT = path.join(__dirname, "..");
 function locateBundles({ dir, pattern, platform, all = false }) {
   const dirMap = {
     build: (plat) => path.join(SRC_DIR, plat, "_asar", ".vite", "build"),
-    assets: (plat) => path.join(SRC_DIR, plat, "_asar", "webview", "assets"),
+    assets: webviewAssetsDir,
   };
 
   // Legacy fallback paths (flat src/ without _asar subdirs)
@@ -90,4 +98,4 @@ function relPath(absPath) {
   return path.relative(PROJECT_ROOT, absPath);
 }
 
-module.exports = { locateBundles, relPath, SRC_DIR, PROJECT_ROOT };
+module.exports = { locateBundles, relPath, webviewAssetsDir, SRC_DIR, PROJECT_ROOT };
