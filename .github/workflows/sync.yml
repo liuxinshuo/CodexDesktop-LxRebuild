@@ -64,7 +64,7 @@ jobs:
         run: node scripts/check-windows-skip.js
 
       - name: Cache upstream MSIX
-        if: steps.early.outputs.skip == 'false'
+        if: ${{ false }}
         uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}/codex-sync
@@ -163,6 +163,31 @@ jobs:
           TMP: ${{ runner.temp }}
         run: node scripts/build-windows-update.js
 
+      - name: Verify packaged sidebar patches
+        shell: pwsh
+        env:
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          7zz t "out/$env:ZIP_NAME"
+          @'
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          import * as asar from "@electron/asar";
+          const buildRoot = "out/win/Codex-win32-x64";
+          const { entryExecutable } = JSON.parse(fs.readFileSync(buildRoot + "/build-info.json"));
+          const directory = entryExecutable.includes("/") ? entryExecutable.slice(0, entryExecutable.lastIndexOf("/") + 1) : "";
+          const webview = buildRoot + "/" + directory + "resources/webview.asar";
+          const bundles = asar.listPackage(webview).filter(name => name.endsWith(".js"));
+          const remaining = new Set(["lx-project-sort-v1", "lx-sidebar-pagination-v1"]);
+          for (const file of bundles) {
+            const contents = asar.extractFile(webview, file.slice(1)).toString("utf8");
+            for (const marker of remaining) if (contents.includes(marker)) remaining.delete(marker);
+            if (!remaining.size) break;
+          }
+          assert.deepEqual([...remaining], []);
+          console.log("Both sidebar patches are present in the rebuilt webview.asar");
+          '@ | node --input-type=module
+
       - name: Create checksums
         if: steps.existing.outputs.skip == 'false'
         shell: bash
@@ -180,7 +205,7 @@ jobs:
           sha256sum "${FILES[@]}" > SHA256SUMS.txt
 
       - name: Publish release
-        if: steps.existing.outputs.skip == 'false'
+        if: ${{ false }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
