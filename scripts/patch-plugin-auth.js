@@ -20,7 +20,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, webviewAssetsDir } = require("./patch-util");
 
 function walk(node, visitor) {
   if (!node || typeof node !== "object") return;
@@ -369,13 +369,13 @@ function locateTargets(platform) {
   const platforms = platform
     ? [platform]
     : ["mac-arm64", "mac-x64", "win"].filter((p) =>
-        fs.existsSync(path.join(SRC_DIR, p, "_asar", "webview", "assets")),
+        fs.existsSync(webviewAssetsDir(p)),
       );
 
   const targets = [];
 
   for (const plat of platforms) {
-    const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
+    const assetsDir = webviewAssetsDir(plat);
     if (!fs.existsSync(assetsDir)) continue;
 
     for (const f of fs.readdirSync(assetsDir)) {

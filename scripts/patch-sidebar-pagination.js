@@ -2,7 +2,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const acorn = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { relPath, webviewAssetsDir } = require("./patch-util");
 
 const MARKER = "lx-sidebar-pagination-v1";
 const RECENTS_LABEL = "sidebarElectron.chatGptWork.recents";
@@ -173,7 +173,7 @@ function main() {
   const args = process.argv.slice(2);
   const platform = args.find((arg) => !arg.startsWith("--"));
   if (platform && platform !== "win") return;
-  const dir = path.join(SRC_DIR, "win", "_asar", "webview", "assets");
+  const dir = webviewAssetsDir("win");
   if (!platform && !fs.existsSync(dir)) return;
   const targets = [];
   for (const entry of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {

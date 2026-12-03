@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const acorn = require("acorn");
-const { SRC_DIR, relPath } = require("./patch-util");
+const { SRC_DIR, relPath, webviewAssetsDir } = require("./patch-util");
 
 const MARKER = "lx-project-sort-v1";
 const ID = "[A-Za-z_$][\\w$]*";
@@ -115,8 +115,7 @@ function main() {
   const args = process.argv.slice(2);
   const platforms = ["mac-arm64", "mac-x64", "win"];
   const platform = args.find((arg) => platforms.includes(arg));
-  const dirs = (platform ? [platform] : platforms).map((name) =>
-    path.join(SRC_DIR, name, "_asar", "webview", "assets")).filter((dir) => fs.existsSync(dir));
+  const dirs = (platform ? [platform] : platforms).map(webviewAssetsDir).filter((dir) => fs.existsSync(dir));
   const legacy = path.join(SRC_DIR, "webview", "assets");
   if (!platform && dirs.length === 0 && fs.existsSync(legacy)) dirs.push(legacy);
   if (!dirs.length) throw new Error("Project sort: no webview assets found; run sync-upstream first");

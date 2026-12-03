@@ -5,6 +5,7 @@
  * Output structure per platform:
  *   src/{platform}/
  *     _asar/              Extracted app.asar content (patch target)
+ *     _webview/           Extracted webview.asar content (when separate on Windows)
  *     app.asar.unpacked/  Native modules (kept as-is from upstream)
  *     codex|codex.exe     CLI binary (Windows build replaces it with official @openai/codex)
  *     rg|rg.exe           ripgrep binary (kept from upstream)
@@ -288,7 +289,8 @@ async function syncWin(destDir, info) {
     throw new Error(`Windows: resources dir not found${alt ? `, app.asar at ${alt}` : ""}`);
   }
 
-  await assembleOutput(resourcesDir, destDir, "Windows");
+  const webviewAsarPath = path.join(resourcesDir, "webview.asar");
+  await assembleOutput(resourcesDir, destDir, "Windows", fs.existsSync(webviewAsarPath) ? webviewAsarPath : undefined);
   return info;
 }
 
@@ -299,7 +301,7 @@ async function extractAsar(asarPath, destDir) {
   asar.extractAll(asarPath, destDir);
 }
 
-async function assembleOutput(resourcesDir, destDir, label) {
+async function assembleOutput(resourcesDir, destDir, label, webviewAsarPath) {
   const asarPath = path.join(resourcesDir, "app.asar");
   if (!fs.existsSync(asarPath)) throw new Error(`${label}: app.asar not found`);
 
@@ -317,6 +319,12 @@ async function assembleOutput(resourcesDir, destDir, label) {
     const pkg = JSON.parse(fs.readFileSync(packagePath, "utf-8"));
     if (!pkg.version) throw new Error(`${label}: extracted package version missing`);
 
+    // 新版 Windows 把渲染进程拆成独立归档，重打包时仍需保留这个边界。
+    if (webviewAsarPath) {
+      console.log("   [asar extract] webview.asar -> _webview/");
+      await extractAsar(webviewAsarPath, path.join(stagingDir, "_webview"));
+    }
+
     // 2. Copy app.asar.unpacked/ as-is (native modules)
     const unpackedSrc = path.join(resourcesDir, "app.asar.unpacked");
     if (fs.existsSync(unpackedSrc)) {
@@ -327,7 +335,7 @@ async function assembleOutput(resourcesDir, destDir, label) {
     // 3. Copy all other resources (binaries, plugins, native, etc.)
     let extraCount = 0;
     for (const e of fs.readdirSync(resourcesDir, { withFileTypes: true })) {
-      if (e.name === "app.asar" || e.name === "app.asar.unpacked") continue;
+      if (e.name === "app.asar" || e.name === "app.asar.unpacked" || (webviewAsarPath && e.name === "webview.asar")) continue;
       if (e.name.endsWith(".lproj")) continue;
       const s = path.join(resourcesDir, e.name);
       const d = path.join(stagingDir, e.name);

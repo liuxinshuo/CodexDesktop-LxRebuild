@@ -16,7 +16,7 @@
 const fs = require("fs");
 const path = require("path");
 const { parse } = require("acorn");
-const { locateBundles, relPath, SRC_DIR } = require("./patch-util");
+const { locateBundles, relPath, webviewAssetsDir } = require("./patch-util");
 
 // ──────────────────────────────────────────────
 //  AST walker
@@ -118,7 +118,7 @@ function locateTargets(platform) {
   const platforms = platform
     ? [platform]
     : ["mac-arm64", "mac-x64", "win"].filter((p) =>
-        fs.existsSync(path.join(SRC_DIR, p, "_asar", "webview", "assets"))
+        fs.existsSync(webviewAssetsDir(p))
       );
 
   const targets = [];
@@ -133,7 +133,7 @@ function locateTargets(platform) {
     }
 
     // Check other chunks (general-settings-*.js, app-main-*.js, etc.)
-    const assetsDir = path.join(SRC_DIR, plat, "_asar", "webview", "assets");
+    const assetsDir = webviewAssetsDir(plat);
     if (!fs.existsSync(assetsDir)) continue;
     for (const f of fs.readdirSync(assetsDir)) {
       if (!f.endsWith(".js") || f.startsWith("index-")) continue;

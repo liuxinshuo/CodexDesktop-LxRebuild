@@ -449,6 +449,14 @@ function buildWin(platform) {
     }
   }
 
+  // 保留上游 Windows 渲染归档的文件名和目录结构。
+  const webviewAsarPath = path.join(resourcesDir, "webview.asar");
+  if (fs.existsSync(webviewAsarPath)) {
+    const webviewDir = path.join(platformDir, "_webview");
+    console.log("   [asar pack] _webview/ -> webview.asar");
+    execSync(`npx asar pack "${webviewDir}" "${webviewAsarPath}"`);
+  }
+
   // Replace Codex CLI and its matching Windows helpers.
   const codexBundle = replaceWindowsCodexBundle(resourcesDir);
   writeWindowsLauncher(outApp, entryRelativePath);
