@@ -423,38 +423,15 @@ function buildWin(platform) {
     throw new Error(`Windows resources directory is missing: ${resourcesDir}`);
   }
 
-  // Compute old ASAR header hash (before repack)
-  const asarPath = path.join(resourcesDir, "app.asar");
-  const oldHash = computeAsarHeaderHash(asarPath);
-  console.log(`   [integrity] old hash: ${oldHash.slice(0, 16)}...`);
-
-  // Repack patched ASAR
-  console.log("   [asar pack] _asar/ -> app.asar");
-  execSync(`npx asar pack "${asarDir}" "${asarPath}"`);
-
-  // Compute new hash and patch exe
-  const newHash = computeAsarHeaderHash(asarPath);
-  console.log(`   [integrity] new hash: ${newHash.slice(0, 16)}...`);
-
-  if (oldHash !== newHash) {
-    const exePath = path.join(outApp, entryRelativePath);
-    const patched = patchExeHash(exePath, oldHash, newHash);
-    const isOwlHost = fs.existsSync(path.join(outApp, "owl-shell-runtime.json")) &&
-      fs.existsSync(path.join(resourcesDir, "owl-electron-app.json"));
-    if (!patched && !isOwlHost) {
-      throw new Error(`ASAR integrity hash not found in ${entryRelativePath}`);
-    }
-    if (!patched) {
-      console.log(`   [integrity] ${entryRelativePath} uses Owl runtime; no embedded ASAR hash`);
-    }
-  }
+  const exePath = path.join(outApp, entryRelativePath);
+  const isOwlHost = fs.existsSync(path.join(outApp, "owl-shell-runtime.json")) &&
+    fs.existsSync(path.join(resourcesDir, "owl-electron-app.json"));
+  repackWindowsAsar(asarDir, path.join(resourcesDir, "app.asar"), exePath, isOwlHost);
 
   // 保留上游 Windows 渲染归档的文件名和目录结构。
   const webviewAsarPath = path.join(resourcesDir, "webview.asar");
   if (fs.existsSync(webviewAsarPath)) {
-    const webviewDir = path.join(platformDir, "_webview");
-    console.log("   [asar pack] _webview/ -> webview.asar");
-    execSync(`npx asar pack "${webviewDir}" "${webviewAsarPath}"`);
+    repackWindowsAsar(path.join(platformDir, "_webview"), webviewAsarPath, exePath);
   }
 
   // Replace Codex CLI and its matching Windows helpers.
@@ -492,17 +469,40 @@ function computeAsarHeaderHash(asarPath) {
   return crypto.createHash("sha256").update(header).digest("hex");
 }
 
-function patchExeHash(exePath, oldHash, newHash) {
+function repackWindowsAsar(sourceDir, asarPath, exePath, allowMissing = false) {
+  const asarName = path.basename(asarPath);
+  const oldHash = computeAsarHeaderHash(asarPath);
+  console.log("   [asar pack] " + path.basename(sourceDir) + "/ -> " + asarName);
+  execSync(`npx asar pack "${sourceDir}" "${asarPath}"`);
+  updateWindowsAsarIntegrity(exePath, asarName, oldHash, computeAsarHeaderHash(asarPath), allowMissing);
+}
+
+function updateWindowsAsarIntegrity(exePath, asarName, oldHash, newHash, allowMissing = false) {
   const buf = fs.readFileSync(exePath);
-  const oldBuf = Buffer.from(oldHash, "ascii");
-  const idx = buf.indexOf(oldBuf);
-  if (idx < 0) {
-    return false;
+  // latin1 保留字节偏移，按归档路径定位，避免改到另一个归档的相同哈希。
+  const entries = [...buf.toString("latin1").matchAll(
+    /"file"\s*:\s*"resources(?:\\\\|\/)([^"\\/]+\.asar)"\s*,\s*"alg"\s*:\s*"SHA256"\s*,\s*"value"\s*:\s*"([a-f0-9]{64})"/dgi,
+  )].filter((entry) => entry[1].toLowerCase() === asarName);
+  if (entries.length === 0 && allowMissing) {
+    console.log("   [integrity] Owl runtime has no embedded hash for " + asarName);
+    return;
   }
-  Buffer.from(newHash, "ascii").copy(buf, idx);
-  fs.writeFileSync(exePath, buf);
-  console.log(`   [integrity] exe hash patched at offset ${idx}`);
-  return true;
+  if (entries.length !== 1) {
+    throw new Error("Expected one ASAR integrity entry for " + asarName + ", found " + entries.length);
+  }
+  const [entry] = entries;
+  if (entry[2].toLowerCase() !== oldHash) {
+    throw new Error("Unexpected ASAR integrity hash for " + asarName);
+  }
+  const [start, end] = entry.indices[2];
+  if (oldHash !== newHash) {
+    buf.write(newHash, start, end - start, "ascii");
+    fs.writeFileSync(exePath, buf);
+  }
+  if (fs.readFileSync(exePath).toString("ascii", start, end).toLowerCase() !== newHash) {
+    throw new Error("ASAR integrity verification failed for " + asarName);
+  }
+  console.log("   [integrity] verified " + asarName + " " + newHash.slice(0, 16));
 }
 
 function updateAsarIntegrity(asarPath, infoPlistPath) {
@@ -570,5 +570,6 @@ module.exports = {
   WINDOWS_CODEX_FILES,
   createWindowsZipName,
   parseWindowsApplicationExecutable,
+  updateWindowsAsarIntegrity,
   writeWindowsLauncher,
 };

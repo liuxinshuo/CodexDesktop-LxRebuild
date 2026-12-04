@@ -7,6 +7,7 @@ const {
   WINDOWS_CODEX_FILES,
   createWindowsZipName,
   parseWindowsApplicationExecutable,
+  updateWindowsAsarIntegrity,
   writeWindowsLauncher,
 } = require("./build-from-upstream");
 
@@ -120,4 +121,25 @@ test("旧版 Codex.exe 入口也生成统一启动脚本", (context) => {
   // Assert
   const launcher = fs.readFileSync(path.join(outputDir, "启动 Codex.cmd"), "utf-8");
   assert.equal(launcher, '@echo off\r\nstart "" "%~dp0Codex.exe" "codex://launch"\r\n');
+});
+
+test("按归档路径更新 Windows ASAR 哈希，并拒绝错误的旧哈希", (context) => {
+  const outputDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-asar-integrity-test-"));
+  context.after(() => fs.rmSync(outputDir, { recursive: true, force: true }));
+  const exePath = path.join(outputDir, "ChatGPT.exe");
+  const oldHash = "a".repeat(64);
+  const newHash = "b".repeat(64);
+  // 两个归档登记了相同的旧哈希，只有目标归档应当更新。
+  const entries = ["app.asar", "webview.asar"].map((name) => ({
+    file: "resources\\" + name, alg: "SHA256", value: oldHash,
+  }));
+  fs.writeFileSync(exePath, JSON.stringify(entries));
+
+  updateWindowsAsarIntegrity(exePath, "webview.asar", oldHash, newHash);
+  const actual = JSON.parse(fs.readFileSync(exePath, "utf8"));
+  assert.deepEqual(actual.map(({ value }) => value), [oldHash, newHash]);
+  assert.throws(() => updateWindowsAsarIntegrity(exePath, "webview.asar", oldHash, newHash),
+    /Unexpected ASAR integrity hash for webview\.asar/);
+  assert.throws(() => updateWindowsAsarIntegrity(exePath, "missing.asar", oldHash, newHash),
+    /Expected one ASAR integrity entry for missing\.asar/);
 });
