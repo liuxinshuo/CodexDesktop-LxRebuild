@@ -45,15 +45,9 @@ const aliasedFixture = archivedFixture
   )
   .replace('children:input.archived?jsx(section,{children:["archive"]}):recentList', "children:recentContent");
 
-async function verifyPagination(inputFixture, withArchive, reordered = false) {
-  const { code } = patchSidebarPagination(inputFixture);
-  assert.deepEqual(patchSidebarPagination(code), { code, status: "already-patched" });
-  assert.throws(() => patchSidebarPagination(inputFixture.replace("conversationByKey", "renamed")), /upstream review required/);
-
-  const keys = Array.from({ length: 16 }, (_, index) => String(index));
+function createSidebarRenderer(code, model) {
   const state = [];
   let cursor = 0;
-  const model = { layout: { projectKeys: keys, chatKeys: keys } };
   const hooks = {
     useState(initial) {
       const index = cursor++;
@@ -66,7 +60,16 @@ async function verifyPagination(inputFixture, withArchive, reordered = false) {
     hooks, model, read: () => model, layoutSelector: null, options: null, section: null, list: null,
     jsx: (_, props) => props, navigation: (...args) => args.at(-1),
   });
-  const render = (prefs = {}) => { cursor = 0; return sidebar({ cloud: {}, ...prefs }); };
+  return (prefs = {}) => { cursor = 0; return sidebar({ cloud: {}, ...prefs }); };
+}
+
+async function verifyPagination(inputFixture, withArchive, reordered = false) {
+  const { code } = patchSidebarPagination(inputFixture);
+  assert.deepEqual(patchSidebarPagination(code), { code, status: "already-patched" });
+  assert.throws(() => patchSidebarPagination(inputFixture.replace("conversationByKey", "renamed")), /upstream review required/);
+
+  const keys = Array.from({ length: 16 }, (_, index) => String(index));
+  const render = createSidebarRenderer(code, { layout: { projectKeys: keys, chatKeys: keys } });
   let { projects, chats, nav } = render();
   assert.equal(projects.keys, keys);
   assert.deepEqual(Array.from(chats.keys), reordered ? keys.slice().reverse() : keys);
@@ -101,6 +104,31 @@ async function verifyPagination(inputFixture, withArchive, reordered = false) {
 test("projects and recents open at five, increase by five, and reset independently", () => verifyPagination(fixture));
 test("paginate the separate recents fragment without loading it in archive mode", () => verifyPagination(archivedFixture, true));
 test("paginate aliased recents and navigate the same visible keys", () => verifyPagination(aliasedFixture, true, true));
+
+test("show more loads the next recents page with the Windows catalog reader", async () => {
+  const keys = Array.from({ length: 10 }, (_, index) => String(index));
+  const model = { layout: { projectKeys: [], chatKeys: keys.slice(0, 5) } };
+  const scope = { key: "recents" };
+  const reader = {
+    async ensurePage() {},
+    async waitForInitialMaterialization() {},
+    getKeys: () => model.layout.chatKeys,
+    getPageState: () => ({ hasMore: model.layout.chatKeys.length < keys.length }),
+    async loadMore(page) {
+      assert.equal(page, scope);
+      model.layout.chatKeys = keys;
+    },
+  };
+  const render = createSidebarRenderer(patchSidebarPagination(aliasedFixture).code, model);
+  const prefs = { reader, catalogPageScope: scope, hasMore: true };
+  const { chats } = render(prefs);
+  assert.equal(chats.maxItems, 5);
+  await chats.onLoadMore();
+  const expanded = render(prefs);
+  assert.equal(expanded.chats.maxItems, 10);
+  assert.equal(expanded.nav[1].length, 10);
+  assert.equal(expanded.chats.isLoadingMore, undefined);
+});
 
 test("Windows CLI patches both embedded and separate webview assets", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-patch-"));

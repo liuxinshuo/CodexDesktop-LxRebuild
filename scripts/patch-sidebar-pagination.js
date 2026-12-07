@@ -35,7 +35,9 @@ async function fillRecentCatalog(reader, scope, limit, visibleCount, cancelled) 
   if (!reader || !scope) return;
   await Promise.all([reader.ensurePage(scope, Math.max(10, limit)), reader.waitForInitialMaterialization()]);
   const scopes = [scope, ...(scope.materializationScopes ?? [])];
-  const loadedCount = () => scopes.reduce((total, page) => total + (reader.getEntries(page)?.length ?? 0), 0);
+  // 新版目录读取器提供 getKeys，旧版仍使用 getEntries。
+  const readPage = reader.getKeys ?? reader.getEntries;
+  const loadedCount = () => scopes.reduce((total, page) => total + (readPage.call(reader, page)?.length ?? 0), 0);
   while (!cancelled() && visibleCount() < limit && reader.getPageState(scope).hasMore) {
     const before = loadedCount();
     await reader.loadMore(scope, Math.max(10, limit - visibleCount()));
