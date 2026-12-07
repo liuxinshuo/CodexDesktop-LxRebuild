@@ -35,7 +35,17 @@ const archivedFixture = fixture
   .replace("chats:chats.children[0]", "chats:chats.children.children[0]")
   .replace(/navigation\(/g, "navigation(input,");
 
-async function verifyPagination(inputFixture, withArchive) {
+const aliasedFixture = archivedFixture
+  .replace("  const nav=", "  const recentKeys=[...lists.chatKeys].reverse();\n  const nav=")
+  .replace("keys:lists.chatKeys", "keys:recentKeys")
+  .replace("const recentList=jsx(section,{children:[", "const recentListProps={}, recentList=jsx(section,{...recentListProps,children:[")
+  .replace(
+    "  let chats=jsx(section",
+    '  const recentContent=input.archived?jsx(section,{children:["archive"]}):recentList;\n  let chats=jsx(section'
+  )
+  .replace('children:input.archived?jsx(section,{children:["archive"]}):recentList', "children:recentContent");
+
+async function verifyPagination(inputFixture, withArchive, reordered = false) {
   const { code } = patchSidebarPagination(inputFixture);
   assert.deepEqual(patchSidebarPagination(code), { code, status: "already-patched" });
   assert.throws(() => patchSidebarPagination(inputFixture.replace("conversationByKey", "renamed")), /upstream review required/);
@@ -59,11 +69,12 @@ async function verifyPagination(inputFixture, withArchive) {
   const render = (prefs = {}) => { cursor = 0; return sidebar({ cloud: {}, ...prefs }); };
   let { projects, chats, nav } = render();
   assert.equal(projects.keys, keys);
-  assert.equal(chats.keys, keys);
+  assert.deepEqual(Array.from(chats.keys), reordered ? keys.slice().reverse() : keys);
   assert.equal(chats.forcedVisibleItemKey, undefined);
   assert.equal(Boolean(chats.isLoadingMore), false);
   assert.equal(chats.paginationMode, "button");
   assert.deepEqual(Array.from(nav, ({ length }) => length), [5, 5]);
+  assert.deepEqual(Array.from(nav[1]), Array.from(chats.keys).slice(0, 5));
   await projects.onLoadMore();
   await chats.onLoadMore();
   ({ projects, chats } = render());
@@ -73,7 +84,9 @@ async function verifyPagination(inputFixture, withArchive) {
   assert.deepEqual([projects.maxItems, chats.maxItems], [10, 5]);
   render({ projectCollapsed: true });
   assert.equal(render().projects.maxItems, 5);
-  assert.equal(render({ unreadsOnly: true }).chats.paginationMode, "infiniteScroll");
+  const unreads = render({ unreadsOnly: true });
+  assert.equal(unreads.chats.paginationMode, "infiniteScroll");
+  assert.deepEqual(Array.from(unreads.nav[1]), keys);
   if (withArchive) {
     let reads = 0;
     const reader = {
@@ -87,6 +100,7 @@ async function verifyPagination(inputFixture, withArchive) {
 
 test("projects and recents open at five, increase by five, and reset independently", () => verifyPagination(fixture));
 test("paginate the separate recents fragment without loading it in archive mode", () => verifyPagination(archivedFixture, true));
+test("paginate aliased recents and navigate the same visible keys", () => verifyPagination(aliasedFixture, true, true));
 
 test("Windows CLI patches both embedded and separate webview assets", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-patch-"));

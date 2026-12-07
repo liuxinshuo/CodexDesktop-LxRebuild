@@ -52,24 +52,35 @@ function patchSidebarPagination(code) {
   const objects = nodes.filter((node) => node.type === "ObjectExpression");
   const calls = nodes.filter((node) => node.type === "CallExpression");
   const variables = nodes.filter((node) => node.type === "VariableDeclarator");
+  const statements = component.body.body;
+  const declarations = statements.flatMap((node) => node.declarations ?? []);
   const edits = [];
   const replace = (node, value) => edits.push({ start: node.start, end: node.end, value });
   const insert = (at, value) => edits.push({ start: at, end: at, value });
   const append = (node, value) => insert(node.properties.at(-1).end, `,${value}`);
 
+  function resolveRender(node) {
+    if (node?.type !== "Identifier") return node;
+    return one(declarations.filter(({ id, init }) => id.name === node.name && init?.end < node.start),
+      "recents fragment").init;
+  }
+
   function findSection(sectionKey, listKey) {
     const section = one(objects.filter((node) => literal(property(node, "sectionKey")) === sectionKey &&
       property(node, "onCollapsedChange")), `${sectionKey} section`);
-    const children = property(section, "children");
-    const hasListKeys = (node) => member(property(node, "keys"), listKey);
+    const recents = sectionKey === "chats";
+    const children = recents ? resolveRender(property(section, "children")) : property(section, "children");
+    const hasListKeys = (node) => {
+      const keys = property(node, "keys");
+      return member(keys, listKey) || (recents && keys?.type === "Identifier" &&
+        property(node, "hasMoreItems") && property(property(node, "onLoadMore")?.body?.arguments?.[0], "catalogReader"));
+    };
     let lists = collect(children).filter(hasListKeys);
     let archived;
-    // 新版把最近列表先渲染为局部变量，归档模式则渲染独立组件。
-    if (sectionKey === "chats" && lists.length === 0 && children?.type === "ConditionalExpression" &&
+    // 归档分支渲染独立组件，普通最近列表可以先存入局部变量。
+    if (recents && lists.length === 0 && children?.type === "ConditionalExpression" &&
         children.alternate.type === "Identifier") {
-      const fragment = one(component.body.body.flatMap((node) => node.declarations ?? [])
-        .filter(({ id, init }) => id.name === children.alternate.name && init?.end < section.start), "recents fragment");
-      lists = collect(fragment.init).filter(hasListKeys);
+      lists = collect(resolveRender(children.alternate)).filter(hasListKeys);
       archived = source(children.test);
     }
     const list = one(lists, `${sectionKey} list`);
@@ -113,10 +124,9 @@ function patchSidebarPagination(code) {
     const [__lxLoading,__lxSetLoading]=(0,${react}.useState)(false);
   `);
   const startsSection = (node, section) => node.start <= section.start && section.end <= node.end;
-  const recentStatement = one(component.body.body.filter((node) => startsSection(node, chats.list)), "recents render statement");
-  const recentProps = recentStatement.declarations?.[0].init?.arguments?.[1];
-  if (!recentProps || !startsSection(recentProps, chats.list) ||
-      !component.body.body.some((node) => node.type === "VariableDeclaration" && node.declarations.some(({ init }) => init?.arguments?.[1] === project.section))) {
+  const recentStatement = one(statements.filter((node) => startsSection(node, chats.list)), "recents render statement");
+  if (!recentStatement.declarations?.some(({ init }) => init?.arguments?.[1] && startsSection(init.arguments[1], chats.list)) ||
+      !declarations.some(({ init }) => init?.arguments?.[1] === project.section)) {
     throw new Error("Sidebar pagination: section render moved into a memoized expression; upstream review required");
   }
   insert(recentStatement.start, `
@@ -153,12 +163,20 @@ function patchSidebarPagination(code) {
   })`);
 
   // 键盘导航与项目内容的延迟显示都必须使用同一页边界。
+  const layout = source(property(scopeDecl.id, "layout"));
   for (const [section, name, limit] of [[project, "projects", "__lxProjects"], [chats, "chats", "__lxRecents"]]) {
     // 新版导航函数在分区名之前接收一个上下文参数。
-    const arg = one(calls.flatMap(({ arguments: args }) => args.slice(0, 2).flatMap((node, index) =>
-      literal(node) === name && source(args[index + 1]) === section.keys ? [args[index + 1]] : [])), `${name} navigation list`);
-    const keys = `${section.keys}.slice(0,${limit})`;
-    replace(arg, name === "chats" ? `${unread}?${section.keys}:${keys}` : keys);
+    const arg = one(calls.flatMap(({ arguments: args }) => args.slice(0, 2).flatMap((node, index) => {
+      const keys = args[index + 1];
+      const matches = source(keys) === section.keys ||
+        (name === "chats" && member(keys, "chatKeys") && source(keys.object) === layout);
+      return literal(node) === name && matches ? [keys] : [];
+    })), `${name} navigation list`);
+    const original = source(arg);
+    let keys = `${section.keys}.slice(0,${limit})`;
+    // 渲染键可以混入文件与页面，键盘导航仍只接收原生支持的会话键。
+    if (original !== section.keys) keys += `.filter(key=>${original}.includes(key))`;
+    replace(arg, name === "chats" ? `${unread}?${original}:${keys}` : keys);
   }
   const deferred = calls.filter((call) => member(call.callee, "filter") && source(call.callee.object) === project.keys && source(call).includes("showAllProjects"));
   if (deferred.length) replace(one(deferred, "visible project selector"), `${project.keys}.slice(0,__lxProjects)`);
