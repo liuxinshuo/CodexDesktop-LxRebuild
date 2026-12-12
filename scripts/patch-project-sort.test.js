@@ -24,11 +24,11 @@ const saved = ["codex:project:old", "codex:project:empty", "codex:project:recent
 function execute(code, mode, options = {}) {
   const values = { groups: { projectGroups: options.groups ?? groups, threadKeys: ["a", "b"] },
     links: options.links ?? new Map(), cloud: { projects: options.projects ?? [], chatTargets: options.chats ?? [] },
-    prefs: { chatSortMode: mode, projectSortMode: mode }, saved: options.saved ?? saved };
+    prefs: { chatSortMode: mode, projectSortMode: mode }, saved: options.saved ?? saved, activity: options.activity };
   const helpers = { Dx: id => "codex:project:" + id, Ox: id => "chatgpt:project:" + id,
-    QK: (_, key) => ({ a: 100, b: 300 }[key] ?? 0) };
+    QK: (_, key, byKey = { a: 100, b: 300 }) => byKey[key] ?? 0 };
   const context = { Q: null, atom: (_, selector) => selector,
-    groups: "groups", links: "links", cloud: "cloud", prefs: "prefs", saved: "saved",
+    groups: "groups", links: "links", cloud: "cloud", prefs: "prefs", saved: "saved", activity: "activity",
     ...helpers, helpers, get: key => values[key],
     layout: (projectEntries, options) => ({ projectEntries, options }) };
   vm.createContext(context);
@@ -82,6 +82,19 @@ test("兼容 Windows 新版分块的常量、比较方向与模块调用", () =>
   const { code, status } = patchProjectSort(split);
   assert.equal(status, "patched");
   assert.deepEqual(execute(code, "updated_at"), ["codex:project:recent", "codex:project:empty", "codex:project:old"]);
+  assert.deepEqual(execute(code, "manual"), saved);
+});
+
+test("使用排序选择器的活动索引与过滤后的云端聊天", () => {
+  const current = fixture.replace("me=N.projects,", "me=N.projects,byKey=s(activity),visible={chatTargets:N.chatTargets.filter(e=>!e.hidden)},")
+    .replace("QK(s,e)", "QK(s,e,byKey)")
+    .replace("N.chatTargets.map(e=>e.recencyAt)", "visible.chatTargets.map(e=>e.recencyAt)");
+  const { code } = patchProjectSort(current);
+  const projects = [{ isPinned: false, project: { gizmo: { id: "cloud" } } }];
+  const options = { activity: { a: 900, b: 100 }, projects, chats: [{ projectId: "cloud", recencyAt: 1000, hidden: true }] };
+  assert.equal(execute(code, "updated_at", options)[0], "codex:project:old");
+  options.chats[0].hidden = false;
+  assert.equal(execute(code, "updated_at", options)[0], "chatgpt:project:cloud");
   assert.deepEqual(execute(code, "manual"), saved);
 });
 

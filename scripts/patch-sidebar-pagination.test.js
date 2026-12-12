@@ -45,6 +45,11 @@ const aliasedFixture = archivedFixture
   )
   .replace('children:input.archived?jsx(section,{children:["archive"]}):recentList', "children:recentContent");
 
+const currentFixture = aliasedFixture
+  .replace("const recentKeys=[...lists.chatKeys].reverse();", "const recents={recentKeys:[...lists.chatKeys].reverse()},pageStatus={hasMore:input.hasMore};")
+  .replace("keys:recentKeys", "keys:recents.recentKeys")
+  .replace("hasMoreItems:unread?false:input.hasMore", "isUnpaged:()=>true,hasMoreItems:pageStatus.hasMore");
+
 function createSidebarRenderer(code, model) {
   const state = [];
   let cursor = 0;
@@ -63,7 +68,7 @@ function createSidebarRenderer(code, model) {
   return (prefs = {}) => { cursor = 0; return sidebar({ cloud: {}, ...prefs }); };
 }
 
-async function verifyPagination(inputFixture, withArchive, reordered = false) {
+async function verifyPagination(inputFixture, withArchive, reordered = false, withUnreadFilter = true) {
   const { code } = patchSidebarPagination(inputFixture);
   assert.deepEqual(patchSidebarPagination(code), { code, status: "already-patched" });
   assert.throws(() => patchSidebarPagination(inputFixture.replace("conversationByKey", "renamed")), /upstream review required/);
@@ -74,6 +79,7 @@ async function verifyPagination(inputFixture, withArchive, reordered = false) {
   assert.equal(projects.keys, keys);
   assert.deepEqual(Array.from(chats.keys), reordered ? keys.slice().reverse() : keys);
   assert.equal(chats.forcedVisibleItemKey, undefined);
+  assert.equal(chats.isUnpaged, undefined);
   assert.equal(Boolean(chats.isLoadingMore), false);
   assert.equal(chats.paginationMode, "button");
   assert.deepEqual(Array.from(nav, ({ length }) => length), [5, 5]);
@@ -87,9 +93,11 @@ async function verifyPagination(inputFixture, withArchive, reordered = false) {
   assert.deepEqual([projects.maxItems, chats.maxItems], [10, 5]);
   render({ projectCollapsed: true });
   assert.equal(render().projects.maxItems, 5);
-  const unreads = render({ unreadsOnly: true });
-  assert.equal(unreads.chats.paginationMode, "infiniteScroll");
-  assert.deepEqual(Array.from(unreads.nav[1]), keys);
+  if (withUnreadFilter) {
+    const unreads = render({ unreadsOnly: true });
+    assert.equal(unreads.chats.paginationMode, "infiniteScroll");
+    assert.deepEqual(Array.from(unreads.nav[1]), keys);
+  }
   if (withArchive) {
     let reads = 0;
     const reader = {
@@ -104,6 +112,7 @@ async function verifyPagination(inputFixture, withArchive, reordered = false) {
 test("projects and recents open at five, increase by five, and reset independently", () => verifyPagination(fixture));
 test("paginate the separate recents fragment without loading it in archive mode", () => verifyPagination(archivedFixture, true));
 test("paginate aliased recents and navigate the same visible keys", () => verifyPagination(aliasedFixture, true, true));
+test("paginate current recents using its filtered keys and page status", () => verifyPagination(currentFixture, true, true, false));
 
 test("show more loads the next recents page with the Windows catalog reader", async () => {
   const keys = Array.from({ length: 10 }, (_, index) => String(index));
@@ -119,7 +128,7 @@ test("show more loads the next recents page with the Windows catalog reader", as
       model.layout.chatKeys = keys;
     },
   };
-  const render = createSidebarRenderer(patchSidebarPagination(aliasedFixture).code, model);
+  const render = createSidebarRenderer(patchSidebarPagination(currentFixture).code, model);
   const prefs = { reader, catalogPageScope: scope, hasMore: true };
   const { chats } = render(prefs);
   assert.equal(chats.maxItems, 5);

@@ -74,7 +74,7 @@ function patchSidebarPagination(code) {
     const children = recents ? resolveRender(property(section, "children")) : property(section, "children");
     const hasListKeys = (node) => {
       const keys = property(node, "keys");
-      return member(keys, listKey) || (recents && keys?.type === "Identifier" &&
+      return member(keys, listKey) || (recents && (keys?.type === "Identifier" || member(keys, "recentKeys")) &&
         property(node, "hasMoreItems") && property(property(node, "onLoadMore")?.body?.arguments?.[0], "catalogReader"));
     };
     let lists = collect(children).filter(hasListKeys);
@@ -111,9 +111,12 @@ function patchSidebarPagination(code) {
   const collapse = one(callbacks.flatMap((callback) => collect(callback).filter((node) => node.type === "CallExpression" &&
     literal(node.arguments[1]) === "chats" && node.arguments[2]?.name === callback.params?.[0]?.name)), "recents collapse setter");
   const store = source(collapse.arguments[0]);
-  const unread = oldMore?.type === "ConditionalExpression" && source(oldMore.test);
+  // 旧版单独渲染未读列表，新版普通列表直接使用分页状态的 hasMore。
+  const unread = oldMore?.type === "ConditionalExpression" ? source(oldMore.test) : null;
+  const recentMore = unread ? oldMore.alternate : oldMore;
   if (!project.collapsed || !chats.collapsed || !reader || !scope || !cloud || !hasCloud || !fetchCloud ||
-      !member(property(oldLoadOptions, "fetchNextConversationPage"), "fetchNextConversationPage") || !unread ||
+      !member(property(oldLoadOptions, "fetchNextConversationPage"), "fetchNextConversationPage") ||
+      (!unread && !member(recentMore, "hasMore")) ||
       query?.type !== "CallExpression" || query.arguments.length !== 2 || source(component).includes("__lx")) {
     throw new Error("Sidebar pagination: cannot resolve chat loading and section state; upstream review required");
   }
@@ -131,25 +134,26 @@ function patchSidebarPagination(code) {
       !declarations.some(({ init }) => init?.arguments?.[1] === project.section)) {
     throw new Error("Sidebar pagination: section render moved into a memoized expression; upstream review required");
   }
+  const paused = [chats.archived, unread, chats.collapsed].filter(Boolean);
   insert(recentStatement.start, `
     if(${project.collapsed}&&__lxProjects!==__lxPageSize)__lxSetProjects(__lxPageSize);
     if(${chats.collapsed}&&__lxRecents!==__lxPageSize)__lxSetRecents(__lxPageSize);
     const __lxFill=${fillRecentCatalog.toString()};
     const __lxVisible=()=>${store}.get(${query.arguments.map(source).join(",")}).layout.chatKeys.length;
     (0,${react}.useEffect)(()=>{
-      if(${chats.archived ? `(${chats.archived})||` : ""}${unread}||${chats.collapsed}||!${reader}||!${scope})return;
+      if(${paused.map((test) => `(${test})||`).join("")}!${reader}||!${scope})return;
       let cancelled=false;
       __lxFill(${reader},${scope},__lxPageSize,__lxVisible,()=>cancelled).catch(()=>{});
       return()=>{cancelled=true};
-    },[${chats.archived ? `${chats.archived},` : ""}${unread},${chats.collapsed},${reader},${scope},${store},${source(query.arguments[1])}]);
+    },[${paused.join(",")},${reader},${scope},${store},${source(query.arguments[1])}]);
   `);
 
   append(project.list, `expanded:false,forcedVisibleItemKey:void 0,revealAllOnExpand:false,onExpandedChange:void 0,
     maxItems:__lxProjects,paginationMode:"button",hasMoreItems:${project.keys}.length>__lxProjects,
     onLoadMore:async()=>{__lxSetProjects(limit=>limit+__lxPageSize)}`);
-  append(chats.list, `...(${unread}?{}:{
-    expanded:false,forcedVisibleItemKey:void 0,onExpandedChange:void 0,boundedLivePaging:false,
-    maxItems:__lxRecents,paginationMode:"button",hasMoreItems:${chats.keys}.length>__lxRecents||(${source(oldMore.alternate)}),
+  // 新版用 isUnpaged 放行部分列表项，固定页长时一并关闭。
+  const recentProps = `expanded:false,forcedVisibleItemKey:void 0,onExpandedChange:void 0,boundedLivePaging:false,isUnpaged:void 0,
+    maxItems:__lxRecents,paginationMode:"button",hasMoreItems:${chats.keys}.length>__lxRecents||(${source(recentMore)}),
     isLoadingMore:__lxLoading||${source(cloud)}.isFetchingNextConversationPage,
     onLoadMore:async()=>{
       if(__lxLoading)return;
@@ -161,8 +165,8 @@ function patchSidebarPagination(code) {
         await Promise.all([__lxFill(${reader},${scope},next,__lxVisible,()=>false),
           ${hasCloud}?${fetchCloud}(next-loaded):void 0]);
       } finally { __lxSetLoading(false); }
-    }
-  })`);
+    }`;
+  append(chats.list, unread ? `...(${unread}?{}:{${recentProps}})` : recentProps);
 
   // 键盘导航与项目内容的延迟显示都必须使用同一页边界。
   const layout = source(property(scopeDecl.id, "layout"));
@@ -178,7 +182,7 @@ function patchSidebarPagination(code) {
     let keys = `${section.keys}.slice(0,${limit})`;
     // 渲染键可以混入文件与页面，键盘导航仍只接收原生支持的会话键。
     if (original !== section.keys) keys += `.filter(key=>${original}.includes(key))`;
-    replace(arg, name === "chats" ? `${unread}?${original}:${keys}` : keys);
+    replace(arg, name === "chats" && unread ? `${unread}?${original}:${keys}` : keys);
   }
   const deferred = calls.filter((call) => member(call.callee, "filter") && source(call.callee.object) === project.keys && source(call).includes("showAllProjects"));
   if (deferred.length) replace(one(deferred, "visible project selector"), `${project.keys}.slice(0,__lxProjects)`);

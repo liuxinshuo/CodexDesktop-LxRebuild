@@ -85,20 +85,27 @@ function patchProjectSort(code) {
   }
   const localKey = `(${source(key.consequent.callee)})`, cloudKey = `(${source(key.alternate.callee)})`;
   const links = source(linked.callee.object);
+  // 新版活动函数还接收选择器作用域中的会话索引；沿用原调用的上下文参数。
+  const selectorBindings = new Set(selector.body.body.flatMap(({ declarations }) =>
+    (declarations ?? []).map(({ id }) => id.name)));
   const recency = new Set(nodes.filter(({ node }) => node.type === "Property" && node.key.name === "recencyAt" &&
-    node.value.type === "CallExpression" && node.value.arguments[0]?.name === getter)
-    .map(({ node }) => source(node.value.callee)));
+    node.value.type === "CallExpression" && node.value.arguments[0]?.name === getter &&
+    node.value.arguments[1]?.type === "Identifier" &&
+    node.value.arguments.slice(2).every((arg) => arg.type === "Identifier" && selectorBindings.has(arg.name)))
+    .map(({ node: { value } }) => `(${source(value.callee)})(${[getter, "__lxThread", ...value.arguments.slice(2).map(source)].join(",")})`));
   const projects = new Set(nodes.filter(({ node }) => node.type === "CallExpression" && member(node.callee, "map") &&
     node.arguments[0]?.params?.[0]?.type === "ObjectPattern" && property(node.arguments[0].params[0], "isPinned") &&
     property(node.arguments[0].params[0], "project") && textValue(property(node.arguments[0].body, "kind")?.value) === "project")
     .map(({ node }) => source(node.callee.object)));
-  const chats = new Set(nodes.filter(({ node }) => member(node, "chatTargets")).map(({ node }) => source(node)));
+  // 原始数据也可能有 chatTargets，使用选择器实际迭代的过滤结果。
+  const chats = new Set(nodes.filter(({ node }) => node.type === "CallExpression" && member(node.callee, "map") &&
+    member(node.callee.object, "chatTargets")).map(({ node }) => source(node.callee.object)));
   if (recency.size !== 1 || projects.size !== 1 || chats.size !== 1) throw new Error("Project sort: cannot resolve activity sources");
 
   // 新增局部变量统一使用独立前缀，避免遮蔽上游可能缩短为 e/t 的符号。
   if (source(selector).includes("__lx")) throw new Error("Project sort: injected identifier collision");
   const replacement = `/* ${MARKER}: 最近更新采用项目和会话最新活动；手动模式保留原顺序。 */(()=>{` +
-    `const __lxMode=${mode},__lxRecency=new Map(${source(groups)}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,(${[...recency][0]})(${getter},__lxThread)),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
+    `const __lxMode=${mode},__lxRecency=new Map(${source(groups)}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,${[...recency][0]}),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
     `${[...projects][0]}.forEach(({project:__lxProject})=>{let __lxKey=${cloudKey}(__lxProject.gizmo.id),__lxTime=Date.parse(__lxProject.gizmo.updated_at??__lxProject.gizmo.created_at??\`\`);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,Number.isFinite(__lxTime)?__lxTime:0))});` +
     `${[...chats][0]}.forEach(__lxChat=>{if(__lxChat.projectId!=null){let __lxKey=${cloudKey}(__lxChat.projectId);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,__lxChat.recencyAt??0))}});` +
     `return ${source(sort.callee.object)}.sort(__lxMode===\`manual\`?${source(compare)}:(__lxA,__lxB)=>(__lxRecency.get(__lxB.key)??0)-(__lxRecency.get(__lxA.key)??0)||(${source(compare)})(__lxA,__lxB))})()`;
