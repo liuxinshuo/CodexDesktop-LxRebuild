@@ -50,35 +50,67 @@ function patchProjectSort(code) {
   }
   if (candidates.length !== 1) throw new Error(`Project sort: expected one sidebar selector, found ${candidates.length}; upstream review required`);
   const { selector, nodes, sorts, orderOptions } = candidates[0];
-  if (sorts.length !== 1 || orderOptions.length !== 1) throw new Error("Project sort: ambiguous heading/order expressions; upstream review required");
+  if (sorts.length > 1 || orderOptions.length !== 1) throw new Error(`Project sort: found ${sorts.length} sorts and ${orderOptions.length} order options; upstream review required`);
   const sort = sorts[0], order = orderOptions[0].node;
   const source = (node) => code.slice(node.start, node.end);
   const getter = property(selector.params[1], "get").value.name;
   const preferences = nodes.map(({ node }) => node).filter((node) => member(node, "chatSortMode") && node.object.type === "CallExpression" && node.object.callee.name === getter);
   if (preferences.length !== 1) throw new Error("Project sort: cannot resolve sidebar preferences");
   const mode = `${source(preferences[0].object)}.projectSortMode`;
-  const compare = sort.arguments[0];
+  const compare = sort?.arguments[0];
   const unranked = "(?:2\\*\\*53-1|Number\\.MAX_SAFE_INTEGER)";
   const manualComparator = new RegExp(`^\\((${ID}),(${ID})\\)=>\\((${ID})\\.get\\(\\1\\.key\\)\\?\\?${unranked}\\)-\\(\\3\\.get\\(\\2\\.key\\)\\?\\?${unranked}\\)$`);
-  const manual = source(compare).match(manualComparator);
-  if (!manual) {
+  const manual = compare && source(compare).match(manualComparator);
+  if (sort && !manual) {
     // 仅当两个环节都明确由模式控制时，才认可上游已有排序；未知改动不能静默放行。
     const conditional = order.value;
     if (conditional.type === "ConditionalExpression" && source(conditional.test) === `${mode}===\`manual\`` &&
         conditional.alternate.type === "ArrayExpression" && conditional.alternate.elements.length === 0 &&
-        source(compare).includes(mode) && /recencyAt|projectUpdatedAt/.test(source(compare))) {
+        compare && source(compare).includes(mode) && /recencyAt|projectUpdatedAt/.test(source(compare))) {
       return { code, status: "upstream-managed" };
     }
     throw new Error("Project sort: unknown comparator; upstream review required");
   }
   if (order.value.type !== "Identifier") throw new Error("Project sort: unexpected final projectOrder; upstream review required");
-  const indexName = manual[3];
-  const index = nodes.map(({ node }) => node).find((node) => node.type === "VariableDeclarator" && node.id.name === indexName)?.init;
-  const map = index?.type === "NewExpression" && index.callee.name === "Map" ? index.arguments[0] : null;
+  const binding = (name) => selector.body.body.flatMap(statement => statement.declarations ?? [])
+    .find(declaration => declaration.id.name === name)?.init;
+  let map, target = sort;
+  if (manual) {
+    const index = binding(manual[3]);
+    map = index?.type === "NewExpression" && index.callee.name === "Map" ? index.arguments[0] : null;
+  } else {
+    // 26.1212 起布局直接拼接本地项目与未置顶云项目，手动顺序由 projectOrder 控制。
+    const entries = property(orderOptions[0].parent, "projectEntries")?.value;
+    const array = entries?.consequent;
+    const [local, cloud] = array?.elements ?? [];
+    const projectList = (id, origin) => {
+      const call = id?.type === "Identifier" && binding(id.name);
+      const row = call?.arguments?.[0]?.body;
+      return member(call?.callee, "map") && textValue(property(row, "kind")?.value) === "project" &&
+        textValue(property(row, "source")?.value) === origin;
+    };
+    const filter = cloud?.argument;
+    const predicate = filter?.arguments?.[0]?.body;
+    if (entries?.type !== "ConditionalExpression" || entries.alternate.type !== "ArrayExpression" ||
+        entries.alternate.elements.length || array.type !== "ArrayExpression" || array.elements.length !== 2 ||
+        local?.type !== "SpreadElement" || !projectList(local.argument, "codex") ||
+        cloud?.type !== "SpreadElement" || !member(filter?.callee, "filter") ||
+        !projectList(filter.callee.object, "chatgpt") || predicate?.operator !== "!" || !member(predicate.argument, "pinned")) {
+      throw new Error("Project sort: unknown projectEntries layout; upstream review required");
+    }
+    target = array;
+    // 取上游用于补齐手动顺序的项目键映射，排除构造项目行的其他 map。
+    const maps = nodes.filter(({ node }) => node.type === "CallExpression" && member(node.callee, "map") &&
+      member(node.callee.object, "projectGroups") && property(node.arguments[0]?.params?.[0], "projectId") &&
+      node.arguments[0].body.body?.some(statement => statement.type === "ReturnStatement" && statement.argument?.type === "ConditionalExpression"));
+    if (maps.length !== 1) throw new Error("Project sort: expected one project key mapping; upstream review required");
+    map = maps[0].node;
+  }
   const groups = member(map?.callee?.object, "projectGroups") ? map.callee.object.object : null;
   const mapper = map?.arguments[0];
   const linked = mapper?.body?.body?.find((node) => node.type === "VariableDeclaration")?.declarations[0]?.init;
-  const key = mapper?.body?.body?.find((node) => node.type === "ReturnStatement")?.argument?.elements?.[0];
+  const returned = mapper?.body?.body?.find((node) => node.type === "ReturnStatement")?.argument;
+  const key = manual ? returned?.elements?.[0] : returned;
   if (!groups || !member(linked?.callee, "get") || key?.type !== "ConditionalExpression" ||
       key.consequent.type !== "CallExpression" || key.alternate.type !== "CallExpression") {
     throw new Error("Project sort: cannot resolve local/linked project keys");
@@ -104,12 +136,16 @@ function patchProjectSort(code) {
 
   // 新增局部变量统一使用独立前缀，避免遮蔽上游可能缩短为 e/t 的符号。
   if (source(selector).includes("__lx")) throw new Error("Project sort: injected identifier collision");
+  const list = source(sort ? sort.callee.object : target);
+  // 新布局没有手动比较器，时间相同的项目沿用原数组的稳定顺序。
+  const tieBreak = compare ? `||(${source(compare)})(__lxA,__lxB)` : "";
   const replacement = `/* ${MARKER}: 最近更新采用项目和会话最新活动；手动模式保留原顺序。 */(()=>{` +
-    `const __lxMode=${mode},__lxRecency=new Map(${source(groups)}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,${[...recency][0]}),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
+    `if(${mode}===\`manual\`)return ${source(target)};` +
+    `const __lxRecency=new Map(${source(groups)}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,${[...recency][0]}),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
     `${[...projects][0]}.forEach(({project:__lxProject})=>{let __lxKey=${cloudKey}(__lxProject.gizmo.id),__lxTime=Date.parse(__lxProject.gizmo.updated_at??__lxProject.gizmo.created_at??\`\`);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,Number.isFinite(__lxTime)?__lxTime:0))});` +
     `${[...chats][0]}.forEach(__lxChat=>{if(__lxChat.projectId!=null){let __lxKey=${cloudKey}(__lxChat.projectId);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,__lxChat.recencyAt??0))}});` +
-    `return ${source(sort.callee.object)}.sort(__lxMode===\`manual\`?${source(compare)}:(__lxA,__lxB)=>(__lxRecency.get(__lxB.key)??0)-(__lxRecency.get(__lxA.key)??0)||(${source(compare)})(__lxA,__lxB))})()`;
-  const edits = [{ start: sort.start, end: sort.end, value: replacement },
+    `return ${list}.sort((__lxA,__lxB)=>(__lxRecency.get(__lxB.key)??0)-(__lxRecency.get(__lxA.key)??0)${tieBreak})})()`;
+  const edits = [{ start: target.start, end: target.end, value: replacement },
     { start: order.value.start, end: order.value.end, value: `${mode}===\`manual\`?${source(order.value)}:[]` }];
   let output = code;
   for (const edit of edits.sort((a, b) => b.start - a.start)) output = output.slice(0, edit.start) + edit.value + output.slice(edit.end);
