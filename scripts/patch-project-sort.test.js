@@ -98,6 +98,26 @@ test("使用排序选择器的活动索引与过滤后的云端聊天", () => {
   assert.deepEqual(execute(code, "manual"), saved);
 });
 
+test("26.1212 直接拼接项目行时保留手动顺序、过滤置顶并按活动排序", () => {
+  const current = fixture.slice(0, fixture.indexOf("ge=[")) + `
+    local=_.projectGroups.map(e=>({key:Dx(e.projectId),kind:"project",source:"codex"})),
+    cloudRows=me.map(({isPinned:e,project:t})=>({key:Ox(t.gizmo.id),kind:"project",pinned:e,source:"chatgpt"})),
+    threads=_.threadKeys.map(e=>({recencyAt:QK(s,e)}));
+    if(m.size){let keys=_.projectGroups.map(({projectId:e})=>{let t=m.get(e);return t==null?Dx(e):Ox(t)});}
+    N.chatTargets.map(e=>e.recencyAt);
+    let options={pinnedSortMode:I,projectEntries:side==="codex"?[...local,...cloudRows.filter(e=>!e.pinned)]:[],projectOrder:z};
+    return {projectEntries:options.projectEntries,options};
+  });`;
+  const { code } = patchProjectSort(current);
+  const projects = [true, false].map(isPinned => ({ isPinned, project: { gizmo: { id: String(isPinned) } } }));
+  const options = { projects, chats: [{ projectId: "false", recencyAt: 900 }] };
+  assert.deepEqual(execute(code, "manual", options), [...saved, "chatgpt:project:false"]);
+  assert.deepEqual(execute(code, "updated_at", options),
+    ["chatgpt:project:false", "codex:project:recent", "codex:project:empty", "codex:project:old"]);
+  assert.throws(() => patchProjectSort(current.replace("!e.pinned", "e.pinned")), /unknown projectEntries/);
+  assert.throws(() => patchProjectSort(current.replace("projectId:e", "other:e")), /project key mapping/);
+});
+
 test("上游明确按模式排序时保持原样，未知结构中止", () => {
   const fixed = fixture.replace("(e,t)=>(ve.get(e.key)??2**53-1)-(ve.get(t.key)??2**53-1)",
     "(e,t)=>s(prefs).projectSortMode===`manual`?(ve.get(e.key)??0)-(ve.get(t.key)??0):t.recencyAt-e.recencyAt")
