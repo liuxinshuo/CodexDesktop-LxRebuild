@@ -45,8 +45,63 @@ async function fillRecentCatalog(reader, scope, limit, visibleCount, cancelled) 
   }
 }
 
+// 26.1215 的两个列表分别由编译器缓存。把状态放在列表外层，避免改写缓存依赖。
+function patchSplitLists(code) {
+  const match = (pattern, what) => one([...code.matchAll(pattern)], what);
+  const recent = match(/\(0,([\w$]+)\.jsx\)\(([\w$]+),\{\.\.\.[\w$]+,allowCodexThreadProjectDrag:!0,/g, "recents renderer");
+  const project = match(/\(0,([\w$]+)\.jsx\)\(([\w$]+),\{\.\.\.[\w$]+,afterItemsNode:[^;]{0,800}?expanded:[\w$]+\.showAllProjects,/g, "projects renderer");
+  const [, jsx, list] = recent;
+  const [, react] = match(/chatsCollapsed:[\w$]+,projectionOptions:[^;]{0,250}?\(0,([\w$]+)\.useRef\)/g, "sidebar React binding");
+  const [, query] = match(/=[\w$]+\.[\w$]+\(([\w$]+\.[\w$]+),[\w$]+\),\{layout:[\w$]+,entries:[\w$]+,projectFilters:/g, "layout query");
+  const [, store, data] = match(/function\(([\w$]+),\{data:([\w$]+),chatsArchiveGroup:[\w$]+,displayedRecentKeys:[\w$]+,hasDraft:[\w$]+\},/g, "recents context");
+  const props = acorn.parseExpressionAt(code, recent.index + recent[0].indexOf("{"), PARSE);
+  const options = property(props, "onLoadMore")?.body?.arguments?.[0];
+  const reader = property(options, "catalogReader"), scope = property(options, "pageScope");
+  const at = code.lastIndexOf(`function ${list}(`, Math.min(project.index, recent.index));
+  if (at < 0 || project[1] !== jsx || project[2] !== list || code.includes("__lxPagedList") ||
+      reader?.type !== "Identifier" || scope?.type !== "Identifier" || !member(property(props, "hasMoreItems"), "hasMore") ||
+      !member(property(options, "fetchNextConversationPage"), "fetchNextConversationPage")) {
+    throw new Error("Sidebar pagination: unknown split lists; upstream review required");
+  }
+  // 原生列表按 navigationListId 发布可见键。传入完整 keys 保留拖拽顺序。
+  const wrapper = `/* ${MARKER} */function __lxPagedList({__lxCatalog, ...props}){
+    const [limit,setLimit]=${react}.useState(5),[busy,setBusy]=${react}.useState(false);
+    const {reader,scope,visible}=__lxCatalog??{},fill=${fillRecentCatalog.toString()};
+    ${react}.useEffect(()=>{
+      if(!reader||!scope)return;
+      let cancelled=false;
+      fill(reader,scope,5,visible,()=>cancelled).catch(()=>{});
+      return()=>{cancelled=true};
+    },[reader,scope]);
+    return (0,${jsx}.jsx)(${list},{...props,expanded:false,forcedVisibleItemKey:void 0,isUnpaged:void 0,
+      revealAllOnExpand:false,onExpandedChange:void 0,maxItems:limit,paginationMode:"button",
+      hasMoreItems:props.keys.length>limit||!!props.hasMoreItems,isLoadingMore:busy||props.isLoadingMore,
+      onLoadMore:async()=>{
+        if(busy)return;
+        const loaded=props.keys.length,next=Math.min(limit,loaded)+5;
+        setLimit(next);
+        if(next<=loaded||!__lxCatalog)return;
+        setBusy(true);
+        try{
+          const cloud=props.chatGptSource;
+          await Promise.all([fill(reader,scope,next,visible,()=>false),
+            cloud.canFetchNextConversationPage?cloud.fetchNextConversationPage(next-loaded):void 0]);
+        }finally{setBusy(false)}
+      }});
+  }`;
+  const catalog = `__lxCatalog:{reader:${reader.name},scope:${scope.name},visible:()=>${store}.get(${query},${data}.projectionOptions).layout.chatKeys.length},`;
+  for (const hit of [recent, project].sort((a,b) => b.index-a.index)) {
+    const start = hit.index + hit[0].indexOf(")(") + 2;
+    code = code.slice(0,start) + "__lxPagedList,{" + (hit === recent ? catalog : "") + code.slice(start + list.length + 2);
+  }
+  code = code.slice(0,at) + wrapper + code.slice(at);
+  acorn.parse(code, PARSE);
+  return { code, status: "patched" };
+}
+
 function patchSidebarPagination(code) {
   if (code.includes(`/* ${MARKER} */`)) return { code, status: "already-patched" };
+  if (code.includes("displayedRecentKeys:") && code.includes("chatsArchiveGroup:")) return patchSplitLists(code);
   const source = (node) => node && code.slice(node.start, node.end);
   const component = one([...code.matchAll(COMPONENT)].map(({ index }) => acorn.parseExpressionAt(code, index, PARSE))
     .filter((node) => source(node).includes(RECENTS_LABEL)), "unified sidebar component");
