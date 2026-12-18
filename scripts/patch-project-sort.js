@@ -21,8 +21,47 @@ function walk(node, visit, parent) {
   }
 }
 
+// 26.1215 将项目行和手动顺序拆到独立投影中。只改最终布局，保留拖拽用的原始顺序。
+function splitProjection(code) {
+  const matches = [...code.matchAll(/function\(([\w$]+),\{sidebarMode:[^{}]+\}\)\{[^{}]*\{source:[^{}]+\}/g)]
+    .map(m => acorn.parseExpressionAt(code, m.index, { ecmaVersion: "latest", sourceType: "module" }))
+    .filter(fn => code.slice(fn.start, fn.end).includes("layoutProjectOrder:"));
+  if (matches.length !== 1) throw new Error("Project sort: expected one split projection; upstream review required");
+  const selector = matches[0], getter = selector.params[0].name;
+  const body = code.slice(selector.start, selector.end);
+  const unique = (pattern, input = body) => {
+    const hits = [...input.matchAll(pattern)];
+    if (hits.length !== 1) throw new Error(`Project sort: expected one ${pattern}; upstream review required`);
+    return hits[0];
+  };
+  const [, prefs] = unique(/=([\w$]+\([\w$]+\.[\w$]+\))\.chatSortMode/g);
+  const declarations = selector.body.body.flatMap(statement => statement.declarations ?? []);
+  const layouts = declarations.map(d => d.init).filter(node => property(node, "chatSortMode") && property(node, "projectOrder"));
+  const target = property(layouts[0], "projectEntries")?.value;
+  const order = property(layouts[0], "projectOrder")?.value;
+  const rows = target?.object?.name;
+  const build = declarations.find(d => rows && d.id.name === rows)?.init;
+  const [read, state, cloud] = build?.arguments?.map(arg => arg.name) ?? [];
+  const orderName = property(declarations.find(d => d.init?.name === rows && property(d.id, "layoutProjectOrder"))?.id, "layoutProjectOrder")?.value.name;
+  unique(/projectEntries:\[\.\.\.[\w$]+,\.\.\.[\w$]+\.filter\(([\w$]+)=>!\1\.pinned\)\],visibleCodexGroups:/g,
+    build ? code.slice(build.start, build.end) : "");
+  const [, localKey, cloudKey] = unique(/return null==[\w$]+\?([\w$]+\.[\w$]+)\([\w$]+\):([\w$]+\.[\w$]+)\([\w$]+\)/g);
+  // 活动函数在前一个选择器内，按同一模块的索引读取，不能引用它的局部变量。
+  const [, , , index, activity] = unique(/([\w$]+)=([\w$]+)\(([\w$]+\.[\w$]+)\)\.byKey[,;].{0,600}?recencyAt:([\w$]+\.[\w$]+)\(\2,[\w$]+,\1\),source:"codex"/g, code.slice(Math.max(0, selector.start - 3000), selector.start));
+  if (!prefs.startsWith(getter + "(") || layouts.length !== 1 || !member(target, "projectEntries") ||
+      !orderName || orderName !== order?.name || read !== getter || !state || !cloud ||
+      !body.includes("linkedChatGptProjectIdByLocalProjectId:") || body.includes("__lx")) {
+    throw new Error("Project sort: unknown split layout; upstream review required");
+  }
+  return applySort(code, target, order, prefs + ".projectSortMode",
+    rows + ".projectEntries.slice()", "", state + ".projects.flatLayout", state + ".projects.linkedChatGptProjectIdByLocalProjectId",
+    localKey, cloudKey, `${activity}(${getter},__lxThread,__lxIndex)`, rows + ".chatGptTargets", cloud + ".chatTargets",
+    `const __lxIndex=${getter}(${index}).byKey;`);
+}
+
 function patchProjectSort(code) {
   if (code.includes(`/* ${MARKER}:`)) return { code, status: "already-patched" };
+  if (code.includes("layoutProjectOrder:")) return splitProjection(code);
   const selectors = [];
   // 只解析侧栏选择器表达式，避免为整个十余 MB bundle 建立 AST。
   const selectorPattern = new RegExp(`\\(\\{sidebarMode:${ID},[^{}]*\\},\\{get:${ID}\\}\\)=>\\{`, "g");
@@ -139,14 +178,20 @@ function patchProjectSort(code) {
   const list = source(sort ? sort.callee.object : target);
   // 新布局没有手动比较器，时间相同的项目沿用原数组的稳定顺序。
   const tieBreak = compare ? `||(${source(compare)})(__lxA,__lxB)` : "";
+  return applySort(code, target, order.value, mode, list, tieBreak, source(groups), links, localKey, cloudKey,
+    [...recency][0], [...projects][0], [...chats][0]);
+}
+
+function applySort(code, target, order, mode, list, tieBreak, groups, links, localKey, cloudKey, recency, projects, chats, setup = "") {
+  const source = node => code.slice(node.start, node.end);
   const replacement = `/* ${MARKER}: 最近更新采用项目和会话最新活动；手动模式保留原顺序。 */(()=>{` +
-    `if(${mode}===\`manual\`)return ${source(target)};` +
-    `const __lxRecency=new Map(${source(groups)}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,${[...recency][0]}),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
-    `${[...projects][0]}.forEach(({project:__lxProject})=>{let __lxKey=${cloudKey}(__lxProject.gizmo.id),__lxTime=Date.parse(__lxProject.gizmo.updated_at??__lxProject.gizmo.created_at??\`\`);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,Number.isFinite(__lxTime)?__lxTime:0))});` +
-    `${[...chats][0]}.forEach(__lxChat=>{if(__lxChat.projectId!=null){let __lxKey=${cloudKey}(__lxChat.projectId);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,__lxChat.recencyAt??0))}});` +
+    `if(${mode}===\`manual\`)return ${source(target)};${setup}` +
+    `const __lxRecency=new Map(${groups}.projectGroups.map(__lxGroup=>{let __lxLinked=${links}.get(__lxGroup.projectId);return[__lxLinked==null?${localKey}(__lxGroup.projectId):${cloudKey}(__lxLinked),__lxGroup.threadKeys.reduce((__lxMax,__lxThread)=>Math.max(__lxMax,${recency}),Math.max(__lxGroup.projectUpdatedAt??0,__lxGroup.projectCreatedAt??0))]}));` +
+    `${projects}.forEach(({project:__lxProject})=>{let __lxKey=${cloudKey}(__lxProject.gizmo.id),__lxTime=Date.parse(__lxProject.gizmo.updated_at??__lxProject.gizmo.created_at??\`\`);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,Number.isFinite(__lxTime)?__lxTime:0))});` +
+    `${chats}.forEach(__lxChat=>{if(__lxChat.projectId!=null){let __lxKey=${cloudKey}(__lxChat.projectId);__lxRecency.set(__lxKey,Math.max(__lxRecency.get(__lxKey)??0,__lxChat.recencyAt??0))}});` +
     `return ${list}.sort((__lxA,__lxB)=>(__lxRecency.get(__lxB.key)??0)-(__lxRecency.get(__lxA.key)??0)${tieBreak})})()`;
   const edits = [{ start: target.start, end: target.end, value: replacement },
-    { start: order.value.start, end: order.value.end, value: `${mode}===\`manual\`?${source(order.value)}:[]` }];
+    { start: order.start, end: order.end, value: `${mode}===\`manual\`?${source(order)}:[]` }];
   let output = code;
   for (const edit of edits.sort((a, b) => b.start - a.start)) output = output.slice(0, edit.start) + edit.value + output.slice(edit.end);
   // 落盘前检查完整输出，防止局部匹配成功却破坏 bundle 语法。
@@ -170,7 +215,7 @@ function main() {
       if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
       const file = path.join(entry.parentPath, entry.name);
       const code = fs.readFileSync(file, "utf8");
-      if (code.includes("({sidebarMode:") && code.includes(".projectGroups") &&
+      if ((code.includes("({sidebarMode:") || code.includes("layoutProjectOrder:")) && code.includes(".projectGroups") &&
           code.includes("pinnedSortMode:") && code.includes("projectOrder:")) {
         targets.push({ file, code });
       }

@@ -118,6 +118,31 @@ test("26.1212 直接拼接项目行时保留手动顺序、过滤置顶并按活
   assert.throws(() => patchProjectSort(current.replace("projectId:e", "other:e")), /project key mapping/);
 });
 
+test("26.1215 拆分投影仅改变布局顺序，保留原始项目行", () => {
+  const input = `function activity(e,t){let S=e(es.S).byKey;return {recencyAt:es.u(e,t,S),source:"codex"}}
+    const select=function(e,{sidebarMode:t}){let {source:h}=data,C=data,P=data,N=e(Z.b).chatSortMode,
+      D=function(e,t,n){
+        let {linkedChatGptProjectIdByLocalProjectId:f}=t.projects,
+          k=t.projects.flatLayout.projectGroups.map(({projectId:id})=>{let v=f.get(id);return null==v?X.e(id):X.k(v)}).map(key=>({key})),x=n.rows;
+        return {projectEntries:[...k,...x.filter(e=>!e.pinned)],visibleCodexGroups:k,layoutProjectOrder:t.saved,chatGptTargets:[]}
+      }(e,C,P),{layoutProjectOrder:$}=D,J={chatSortMode:N,projectEntries:D.projectEntries,projectOrder:$,source:h};
+      return {layout:J,rows:D.projectEntries}
+    };`;
+  const { code } = patchProjectSort(input);
+  const data = { projects: { flatLayout: { projectGroups: groups }, linkedChatGptProjectIdByLocalProjectId: new Map() },
+    rows: [{key:"cloud"}, {key:"pin",pinned:true}], chatTargets: [{projectId:"cloud",recencyAt:500}], saved };
+  const run = projectSortMode => vm.runInNewContext(code + ";select(get,{})", {
+    data, X: {e:id=>id,k:id=>id}, Z:{b:"prefs"}, es:{S:"index",u:(_,key,index)=>index[key]},
+    get: key => key === "prefs" ? {projectSortMode} : {byKey:{a:100,b:300}},
+  });
+  assert.equal(run("manual").layout.projectOrder, saved);
+  const {layout,rows} = run("updated_at");
+  assert.deepEqual(Array.from(layout.projectEntries, row=>row.key), ["cloud","recent","empty","old"]);
+  assert.equal(layout.projectOrder.length, 0);
+  assert.equal(rows[0].key, "old");
+  assert.throws(() => patchProjectSort(input.replace("!e.pinned", "e.pinned")), /upstream review/);
+});
+
 test("上游明确按模式排序时保持原样，未知结构中止", () => {
   const fixed = fixture.replace("(e,t)=>(ve.get(e.key)??2**53-1)-(ve.get(t.key)??2**53-1)",
     "(e,t)=>s(prefs).projectSortMode===`manual`?(ve.get(e.key)??0)-(ve.get(t.key)??0):t.recencyAt-e.recencyAt")

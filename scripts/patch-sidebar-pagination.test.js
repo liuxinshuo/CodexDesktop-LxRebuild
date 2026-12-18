@@ -139,6 +139,40 @@ test("show more loads the next recents page with the Windows catalog reader", as
   assert.equal(expanded.chats.isLoadingMore, undefined);
 });
 
+test("26.1215 拆分列表独立分页并补齐最近会话", async () => {
+  const input = `function List(props){return props}
+    function context(e){let {chatsCollapsed:g,projectionOptions:v}=e,w=(0,hooks.useRef)(null);
+      let a=o.read(iw.O,v),{layout:p,entries:q,projectFilters:r}=a}
+    const recent=function(e,{data:t,chatsArchiveGroup:n,displayedRecentKeys:r,hasDraft:i},s,l,o){
+      let {catalogReader:d,catalogPageScope:c}=t;
+      return(0,a.jsx)(List,{...t,allowCodexThreadProjectDrag:!0,keys:r,hasMoreItems:l.hasMore,
+        onLoadMore:e=>load({catalogReader:d,pageScope:c,fetchNextConversationPage:t.fetchNextConversationPage})})};
+    function projects(h){return(0,a.jsx)(List,{...h,afterItemsNode:null,expanded:h.showAllProjects,keys:h.keys})}`;
+  const {code} = patchSidebarPagination(input);
+  assert.equal(patchSidebarPagination(code).status, "already-patched");
+  assert.throws(() => patchSidebarPagination(input.replace("pageScope:c","other:c")), /upstream review/);
+  const keys = ["1","2","3","4","5"], state = new Map();
+  let slot;
+  const hooks = { useEffect: effect => effect(), useState(initial) {
+    const key = slot++;
+    return [state.get(key) ?? initial, value => state.set(key,value)];
+  }};
+  const api = vm.runInNewContext(code + ";({projects,recent})", {hooks, iw:{O:"query"}, a:{jsx:(type,props)=>type(props)}});
+  const data = {chatGptSource:{}, catalogPageScope:{}, catalogReader:{
+    async ensurePage(){}, async waitForInitialMaterialization(){}, getKeys:()=>keys,
+    getPageState:()=>({hasMore:keys.length<10}), async loadMore(){keys.push("6","7","8","9","10")},
+  }};
+  const chats = () => { slot=0; return api.recent({get:()=>({layout:{chatKeys:keys}})}, {data,displayedRecentKeys:keys}, null, {hasMore:true}); };
+  const projects = () => { slot=2; return api.projects({keys,showAllProjects:true}); };
+  assert.equal(chats().maxItems,5);
+  await chats().onLoadMore();
+  assert.equal(keys.length,10);
+  assert.equal(chats().maxItems,10);
+  assert.equal(projects().maxItems,5);
+  await projects().onLoadMore();
+  assert.equal(projects().maxItems,10);
+});
+
 test("Windows CLI patches both embedded and separate webview assets", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-webview-patch-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
