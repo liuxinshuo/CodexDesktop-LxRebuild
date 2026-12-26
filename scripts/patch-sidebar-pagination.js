@@ -52,7 +52,10 @@ function patchSplitLists(code) {
   const project = match(/\(0,([\w$]+)\.jsx\)\(([\w$]+),\{\.\.\.[\w$]+,afterItemsNode:[^;]{0,800}?expanded:[\w$]+\.showAllProjects,/g, "projects renderer");
   const [, jsx, list] = recent;
   const [, react] = match(/chatsCollapsed:[\w$]+,projectionOptions:[^;]{0,250}?\(0,([\w$]+)\.useRef\)/g, "sidebar React binding");
-  const [, query] = match(/=[\w$]+\.[\w$]+\(([\w$]+\.[\w$]+),[\w$]+\),\{layout:[\w$]+,entries:[\w$]+,projectFilters:/g, "layout query");
+  // 26.1218 不再就地查询布局。从置顶排序中只取同一查询的标识，保留最近会话自己的 projectionOptions。
+  const direct = [...code.matchAll(/=[\w$]+\.[\w$]+\(([\w$]+\.[\w$]+),[\w$]+\),\{layout:[\w$]+,entries:[\w$]+,projectFilters:/g)];
+  const [, query] = direct.length ? one(direct, "layout query") :
+    match(/\.get\(([\w$]+\.[\w$]+),\{\.\.\.[\w$]+,includeAllProjects:!0\}\)\.layout\.pinnedKeys\b/g, "layout query");
   const [, store, data] = match(/function\(([\w$]+),\{data:([\w$]+),chatsArchiveGroup:[\w$]+,displayedRecentKeys:[\w$]+,hasDraft:[\w$]+\},/g, "recents context");
   const props = acorn.parseExpressionAt(code, recent.index + recent[0].indexOf("{"), PARSE);
   const options = property(props, "onLoadMore")?.body?.arguments?.[0];

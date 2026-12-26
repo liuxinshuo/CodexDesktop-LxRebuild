@@ -139,10 +139,13 @@ test("show more loads the next recents page with the Windows catalog reader", as
   assert.equal(expanded.chats.isLoadingMore, undefined);
 });
 
-test("26.1215 拆分列表独立分页并补齐最近会话", async () => {
+for (const [version, layout] of [
+  ["26.1215", "let a=o.read(iw.O,v),{layout:p,entries:q,projectFilters:r}=a"],
+  ["26.1218", "let a=o.get(sv.Q,{...v,includeAllProjects:!0}).layout.pinnedKeys.filter(k=>k)"],
+]) test(`${version} 拆分列表独立分页并补齐最近会话`, async () => {
   const input = `function List(props){return props}
     function context(e){let {chatsCollapsed:g,projectionOptions:v}=e,w=(0,hooks.useRef)(null);
-      let a=o.read(iw.O,v),{layout:p,entries:q,projectFilters:r}=a}
+      ${layout}}
     const recent=function(e,{data:t,chatsArchiveGroup:n,displayedRecentKeys:r,hasDraft:i},s,l,o){
       let {catalogReader:d,catalogPageScope:c}=t;
       return(0,a.jsx)(List,{...t,allowCodexThreadProjectDrag:!0,keys:r,hasMoreItems:l.hasMore,
@@ -150,6 +153,8 @@ test("26.1215 拆分列表独立分页并补齐最近会话", async () => {
     function projects(h){return(0,a.jsx)(List,{...h,afterItemsNode:null,expanded:h.showAllProjects,keys:h.keys})}`;
   const {code} = patchSidebarPagination(input);
   assert.equal(patchSidebarPagination(code).status, "already-patched");
+  assert.throws(() => patchSidebarPagination(input.replace(layout,"")), /layout query, found 0/);
+  assert.throws(() => patchSidebarPagination(input.replace(layout, `{${layout}}{${layout}}`)), /layout query, found 2/);
   assert.throws(() => patchSidebarPagination(input.replace("pageScope:c","other:c")), /upstream review/);
   const keys = ["1","2","3","4","5"], state = new Map();
   let slot;
@@ -157,12 +162,17 @@ test("26.1215 拆分列表独立分页并补齐最近会话", async () => {
     const key = slot++;
     return [state.get(key) ?? initial, value => state.set(key,value)];
   }};
-  const api = vm.runInNewContext(code + ";({projects,recent})", {hooks, iw:{O:"query"}, a:{jsx:(type,props)=>type(props)}});
-  const data = {chatGptSource:{}, catalogPageScope:{}, catalogReader:{
+  const api = vm.runInNewContext(code + ";({projects,recent})", {hooks, iw:{O:"query"}, sv:{Q:"query"}, a:{jsx:(type,props)=>type(props)}});
+  const data = {projectionOptions:{sidebarMode:"codex"}, chatGptSource:{}, catalogPageScope:{}, catalogReader:{
     async ensurePage(){}, async waitForInitialMaterialization(){}, getKeys:()=>keys,
     getPageState:()=>({hasMore:keys.length<10}), async loadMore(){keys.push("6","7","8","9","10")},
   }};
-  const chats = () => { slot=0; return api.recent({get:()=>({layout:{chatKeys:keys}})}, {data,displayedRecentKeys:keys}, null, {hasMore:true}); };
+  const store = {get(query, options) {
+    assert.equal(query, "query");
+    assert.equal(options, data.projectionOptions);
+    return {layout:{chatKeys:keys}};
+  }};
+  const chats = () => { slot=0; return api.recent(store, {data,displayedRecentKeys:keys}, null, {hasMore:true}); };
   const projects = () => { slot=2; return api.projects({keys,showAllProjects:true}); };
   assert.equal(chats().maxItems,5);
   await chats().onLoadMore();
